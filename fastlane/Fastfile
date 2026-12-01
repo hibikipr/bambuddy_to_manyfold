@@ -1,0 +1,201 @@
+default_platform(:ios)
+
+# Keep fastlane from regenerating fastlane/README.md on every run.
+before_all do
+  skip_docs
+end
+
+# Metadata sync (App Store Connect API) -- see lib/metadata_sync/. Each platform
+# has its own App Store version and so its own version metadata; the app-level
+# name/subtitle (appInfo) is shared by all platforms and edited only from iOS.
+$LOAD_PATH.unshift(File.join(__dir__, "lib")) unless $LOAD_PATH.include?(File.join(__dir__, "lib"))
+
+require "metadata_sync/auth"
+require "metadata_sync/http_transport"
+require "metadata_sync/client"
+require "metadata_sync/store"
+require "metadata_sync/diff"
+require "metadata_sync/pull_guard"
+
+def metadata_client(locale, asc_platform)
+  key_id = ENV.fetch("ASC_KEY_ID")
+  issuer_id = ENV.fetch("ASC_ISSUER_ID")
+  key_path = ENV.fetch("ASC_KEY_PATH")
+  app_id = ENV.fetch("ASC_APP_ID")
+
+  token = MetadataSync::Auth.build_token(
+    key_id: key_id,
+    issuer_id: issuer_id,
+    private_key_pem: File.read(key_path)
+  )
+  transport = MetadataSync::HttpTransport.new(token: token)
+  MetadataSync::Client.new(transport: transport, app_id: app_id, locale: locale, platform: asc_platform)
+end
+
+def sync_metadata_pull(asc_platform:, dir_name:, options:)
+  locale = ENV.fetch("ASC_LOCALE", "en-US")
+  client = metadata_client(locale, asc_platform)
+  live = { app_info: client.fetch_app_info, version_info: client.fetch_version_info }
+  locale_dir = File.join(__dir__, dir_name, locale)
+
+  # Say which version this actually came from. A read resolves
+  # editable -> review-pipeline -> live, so "pull" does NOT necessarily mean
+  # "what is on the App Store right now" -- if a new version is open in
+  # App Store Connect, this reads that draft instead.
+  if client.source_version
+    UI.message("Read from #{asc_platform} App Store version #{client.source_version['version']} " \
+               "(#{client.source_version['state']})")
+  end
+
+  # Refuse to replace real repo content with blanks unless explicitly forced.
+  # Apple carries description/keywords/URLs forward onto a newly started
+  # version but leaves promotionalText and whatsNew empty, so pulling while a
+  # draft is open silently wipes those two. See lib/metadata_sync/pull_guard.rb.
+  if File.exist?(File.join(locale_dir, "version_info.yml"))
+    blankings = MetadataSync::PullGuard.blankings(MetadataSync::Store.load(locale_dir), live)
+    if blankings.any? && !options[:force]
+      UI.user_error!(
+        "Refusing to pull: this would blank #{blankings.length} field(s) that the repo " \
+        "currently has content for, using empty values from #{asc_platform} App Store version " \
+        "#{client.source_version&.fetch('version', '?')} " \
+        "(#{client.source_version&.fetch('state', '?')}):\n" \
+        "#{MetadataSync::PullGuard.describe(blankings)}\n\n" \
+        "If that version is a draft, the repo is probably already correct and there is " \
+        "nothing to pull. Re-run with force:true only if you really want those fields cleared."
+      )
+    end
+    UI.important("force:true -- overwriting #{blankings.length} non-empty field(s) with blanks.") if blankings.any?
+  end
+
+  MetadataSync::Store.save(locale_dir, live)
+  UI.success("Pulled live #{asc_platform} metadata for #{locale} into #{locale_dir}")
+end
+
+def sync_metadata_push(asc_platform:, dir_name:, options:)
+  locale = ENV.fetch("ASC_LOCALE", "en-US")
+  locale_dir = File.join(__dir__, dir_name, locale)
+  repo = MetadataSync::Store.load(locale_dir)
+
+  client = metadata_client(locale, asc_platform)
+  live = { app_info: client.fetch_app_info, version_info: client.fetch_version_info }
+
+  diff = MetadataSync::Diff.compute(repo, live)
+
+  # name/subtitle are app-level and shared by every platform, so only the iOS
+  # folder may change them. Other platforms push version_info only.
+  app_info_diff = diff[:app_info]
+  unless asc_platform == "IOS"
+    unless app_info_diff.empty?
+      UI.important("app_info (name/subtitle) differs from live in #{dir_name}, but it is app-level and shared " \
+                   "across platforms: edit the app name and subtitle in the iOS folder (metadata_config) instead. " \
+                   "Not pushing it from #{asc_platform}.")
+    end
+    app_info_diff = {}
+  end
+
+  if app_info_diff.empty? && diff[:version_info].empty?
+    UI.success("No changes to push for #{locale} (#{asc_platform}).")
+    return
+  end
+
+  UI.message("app_info changes: #{app_info_diff}") if asc_platform == "IOS"
+  UI.message("version_info changes (#{asc_platform}): #{diff[:version_info]}")
+
+  if options[:dry_run]
+    UI.important("Dry run -- nothing was pushed.")
+    return
+  end
+
+  # Resolve (and validate) the version_info PATCH target BEFORE issuing any
+  # PATCH. Without this, if push_app_info succeeds and push_version_info
+  # then raises NoEditableVersionError (the common case against a shipped,
+  # live-only app), the app_info PATCH has already landed -- a partial push.
+  # Validate first, mutate second.
+  client.resolve_version_target!(diff[:version_info]) unless diff[:version_info].empty?
+
+  client.push_app_info(app_info_diff)
+  client.push_version_info(diff[:version_info])
+  UI.success("Pushed #{asc_platform} metadata changes for #{locale}.")
+end
+
+platform :ios do
+  def asc_api_key
+    app_store_connect_api_key(
+      key_id: ENV["ASC_KEY_ID"],
+      issuer_id: ENV["ASC_ISSUER_ID"],
+      key_filepath: ENV["ASC_KEY_PATH"]
+    )
+  end
+
+  desc "Pull live iOS App Store Connect metadata into fastlane/metadata_config/<locale>/. Pass force:true to allow blanking non-empty repo fields."
+  lane :metadata_pull do |options|
+    sync_metadata_pull(asc_platform: "IOS", dir_name: "metadata_config", options: options)
+  end
+
+  desc "Diff repo metadata against live iOS App Store Connect metadata and PATCH only what changed. Pass dry_run:true to only print the diff."
+  lane :metadata_push do |options|
+    sync_metadata_push(asc_platform: "IOS", dir_name: "metadata_config", options: options)
+  end
+
+  desc "Frame screenshots with frameit, in place in the screenshots folder"
+  lane :frame_app_screenshots do
+    frameit(path: File.join(__dir__, "screenshots"))
+  end
+
+  desc "Upload screenshots to App Store Connect (screenshots only, never deletes existing sets)"
+  lane :upload_screenshots do
+    asc_api_key
+    path = ENV["TEMPLE_SCREENSHOTS_PATH"]
+    path = "./fastlane/screenshots" if path.nil? || path.empty?
+    deliver(
+      app_identifier: "com.victormanuel.B2MSender",
+      screenshots_path: path,
+      skip_metadata: true,
+      skip_binary_upload: true,
+      overwrite_screenshots: false,
+      force: true,
+      run_precheck_before_submit: false
+    )
+  end
+end
+
+# deliver "succeeds" without uploading anything when it finds zero screenshots, so stop first.
+def require_screenshots!(dir)
+  return unless Dir.glob(File.join(dir, "**", "*.{png,jpg,jpeg}")).empty?
+
+  UI.user_error!("No screenshots in #{dir}.")
+end
+
+platform :mac do
+  desc "Pull live macOS App Store Connect metadata into fastlane/metadata_config_macos/<locale>/. Pass force:true to allow blanking non-empty repo fields."
+  lane :metadata_pull do |options|
+    sync_metadata_pull(asc_platform: "MAC_OS", dir_name: "metadata_config_macos", options: options)
+  end
+
+  desc "Diff repo macOS metadata against live macOS App Store Connect metadata and PATCH only the version fields that changed. Pass dry_run:true to only print the diff."
+  lane :metadata_push do |options|
+    sync_metadata_push(asc_platform: "MAC_OS", dir_name: "metadata_config_macos", options: options)
+  end
+
+  desc "No-op: frameit 2.242 can't frame Mac screenshots (its Mac check never matches), so they upload as captured"
+  lane :frame_app_screenshots do
+    UI.important("frameit can't frame macOS screenshots; upload them as captured, exactly 2560x1600 (or another size App Store Connect accepts for the Mac).")
+  end
+
+  desc "Upload macOS screenshots to App Store Connect (screenshots only)"
+  lane :upload_screenshots do
+    asc_api_key
+    require_screenshots!(File.expand_path(ENV["TEMPLE_SCREENSHOTS_PATH"] || "./fastlane/screenshots_macos", File.expand_path("..", File.expand_path(__dir__))))
+    deliver(
+      app_identifier: "com.victormanuel.B2MSender",
+      platform: "osx",
+      metadata_path: "./fastlane/metadata_config_macos",
+      screenshots_path: ENV["TEMPLE_SCREENSHOTS_PATH"] || "./fastlane/screenshots_macos",
+      skip_binary_upload: true,
+      skip_metadata: true,
+      overwrite_screenshots: true,
+      force: true,
+      run_precheck_before_submit: false
+    )
+  end
+end
