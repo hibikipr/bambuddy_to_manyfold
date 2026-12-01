@@ -1,0 +1,7 @@
+app_identifier("com.victormanuel.B2MSender")
+screenshots_path("./fastlane/screenshots")
+skip_metadata(true)
+skip_binary_upload(true)
+overwrite_screenshots(false)
+force(true)
+run_precheck_before_submit(false)
