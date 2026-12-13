@@ -98,7 +98,7 @@ without needing to restart with new environment variables.
 | `MANYFOLD_LIBRARY_ID` | — | Manyfold library to upload into (default `1`) |
 | `SYNC_STATE_FILE` | — | Path to the sync-state JSON (default `bambuddy_sync_state.json`) |
 | `MANYFOLD_SYNC_DEBUG` | — | `1` to enable verbose diagnostic output |
-| `B2M_API_TOKEN` | — | Optional API token. When set, `POST /api/*` needs a bearer token. See [Safari extension](#safari-extension-mac-iphone-ipad) |
+| `B2M_API_TOKEN` | — | Optional API token. When set, `POST /api/*` needs a bearer token. See [Safari](#safari-extension-mac-iphone-ipad) and [Chrome](#chrome-extension-chrome-edge-brave-arc) extensions |
 
 \* Either `MANYFOLD_CLIENT_ID` + `MANYFOLD_CLIENT_SECRET`, **or** a
 `MANYFOLD_TOKEN`, must be set. Use client credentials to upload.
@@ -365,6 +365,51 @@ this by default.
 
 ```bash
 cd safari-extension && npm test
+```
+
+Tests use `node:test` and have no dependencies.
+
+---
+
+## Chrome extension (Chrome, Edge, Brave, Arc)
+
+The `chrome-extension/` folder holds **B2M Sender**, a Manifest V3 Chrome extension
+(source in `chrome-extension/src/`).
+
+On a MakerWorld model page, clicking the toolbar icon sends the page URL to
+`POST /api/makerworld-urls/start` (matching the Safari extension and the MakerWorld
+URLs tab in the web GUI): all print profiles of the design are imported with default
+options.
+
+The result shows as a toolbar badge (`...` / ✓ / BUSY / ✗) and a short toast on the
+page.
+
+- **409**: another job is running. Try again later.
+- **"Can't reach the server"**: usually means you're off the home network or VPN.
+
+### Install (Load unpacked)
+
+1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and select `chrome-extension/src/`.
+4. Pin **B2M Sender** to the toolbar if desired.
+
+### Server & token
+
+The extension defaults to `https://modelsync.townsville.cc`. To change it or set an
+API token (`B2M_API_TOKEN`), open the extension's **Options** (right-click the toolbar
+icon → **Options**, or click **Details → Extension options** in `chrome://extensions`),
+enter your **Server URL** and optional **API token**, and click **Save** or
+**Test connection**.
+
+Custom hosts (including LAN IPs and custom ports) use Chrome's optional host
+permissions — saving or testing a custom URL prompts Chrome to grant access to that
+host automatically without editing `manifest.json`.
+
+### Developer
+
+```bash
+cd chrome-extension && npm test
 ```
 
 Tests use `node:test` and have no dependencies.
