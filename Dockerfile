@@ -7,7 +7,15 @@ FROM python:3.15-slim
 # 2.41.3-1/2.41.5-0+deb13u1. Upgrading here (rather than waiting on the next
 # python:3.14-slim rebuild) keeps every build current regardless of how
 # stale the upstream base image's own OS layer is.
-RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+#
+# CI builds with a GitHub Actions layer cache, and this line never changes, so
+# the cached layer kept serving OS packages from the day it was first built
+# (2026-12-18: Trivy kept flagging shadow-utils' passwd/login.defs 4.17.4 although
+# Debian had 4.17.5-0+deb13u1). CI passes today's date as PACKAGE_REFRESH, which
+# invalidates this layer, and every layer after it, once a day.
+ARG PACKAGE_REFRESH=none
+RUN echo "OS package refresh: ${PACKAGE_REFRESH}" \
+    && apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # Set at build time from the release git tag (see .github/workflows/docker-publish.yml);
 # defaults to "dev" for a plain local `docker build` with no --build-arg.
