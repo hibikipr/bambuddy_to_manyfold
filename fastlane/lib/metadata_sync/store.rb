@@ -21,10 +21,18 @@ module MetadataSync
       }
     end
 
+    # Writes only the files whose values changed, so a pull that finds the same values leaves the
+    # file's formatting alone and the checkout clean. line_width: -1 keeps long values on one line
+    # (how Temple and people write them); the default folds them at 80 columns, which rewrapped
+    # promotional_text on every pull.
     def self.save(locale_dir, data)
       FileUtils.mkdir_p(locale_dir)
-      File.write(File.join(locale_dir, "app_info.yml"), data[:app_info].to_yaml)
-      File.write(File.join(locale_dir, "version_info.yml"), data[:version_info].to_yaml)
+      { "app_info.yml" => data[:app_info], "version_info.yml" => data[:version_info] }.each do |name, values|
+        path = File.join(locale_dir, name)
+        next if File.exist?(path) && YAML.load_file(path) == values
+
+        File.write(path, values.to_yaml(line_width: -1))
+      end
     end
   end
 end
