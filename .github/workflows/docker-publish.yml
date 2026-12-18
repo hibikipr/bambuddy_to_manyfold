@@ -60,6 +60,10 @@ jobs:
             echo "value=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Date for the daily OS package refresh
+        id: refresh
+        run: echo "value=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
@@ -70,5 +74,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.version.outputs.value }}
+            PACKAGE_REFRESH=${{ steps.refresh.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -23,12 +23,18 @@ jobs:
       # prove the app actually starts (e.g. a Python module that COPY missed
       # only fails at import time, when gunicorn boots). Load the image into
       # the local daemon so the next step can actually run it.
+      - name: Date for the daily OS package refresh
+        id: refresh
+        run: echo "value=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build image
         uses: docker/build-push-action@v7
         with:
           context: .
           load: true
           tags: bambuddy-to-manyfold:ci
+          build-args: |
+            PACKAGE_REFRESH=${{ steps.refresh.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -111,12 +117,18 @@ jobs:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
 
+      - name: Date for the daily OS package refresh
+        id: refresh
+        run: echo "value=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build image
         uses: docker/build-push-action@v7
         with:
           context: .
           load: true
           tags: bambuddy-to-manyfold:ci
+          build-args: |
+            PACKAGE_REFRESH=${{ steps.refresh.outputs.value }}
           cache-from: type=gha
 
       - name: Run Trivy vulnerability scanner
