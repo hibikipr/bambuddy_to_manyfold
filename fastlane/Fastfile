@@ -101,21 +101,36 @@ def sync_metadata_push(asc_platform:, dir_name:, options:)
   UI.message("app_info changes: #{app_info_diff}") if asc_platform == "IOS"
   UI.message("version_info changes (#{asc_platform}): #{diff[:version_info]}")
 
+  # Check every write can land BEFORE the dry-run exit and before any PATCH: a dry run must not report
+  # a diff the real push would refuse (e.g. a version WAITING_FOR_REVIEW), and a refusal after
+  # push_app_info succeeded would be a partial push. Validate first, mutate second.
+  client.check_pushable!(app_info_diff, diff[:version_info])
+
   if options[:dry_run]
-    UI.important("Dry run -- nothing was pushed.")
+    UI.important("Dry run -- nothing was pushed.") unless options[:check_only]
     return
   end
-
-  # Resolve (and validate) the version_info PATCH target BEFORE issuing any
-  # PATCH. Without this, if push_app_info succeeds and push_version_info
-  # then raises NoEditableVersionError (the common case against a shipped,
-  # live-only app), the app_info PATCH has already landed -- a partial push.
-  # Validate first, mutate second.
-  client.resolve_version_target!(diff[:version_info]) unless diff[:version_info].empty?
 
   client.push_app_info(app_info_diff)
   client.push_version_info(diff[:version_info])
   UI.success("Pushed #{asc_platform} metadata changes for #{locale}.")
+end
+
+# Pushes every platform's metadata in one go. Each platform is checked first (check_only), so a locked
+# version on one platform raises before any platform is pushed, never leaving one pushed and one not.
+def sync_metadata_push_all(platforms:, options:)
+  platforms.each { |p| sync_metadata_push(**p, options: options.merge(dry_run: true, check_only: true)) }
+  return if options[:dry_run]
+
+  platforms.each { |p| sync_metadata_push(**p, options: options) }
+end
+
+desc "Push every platform's metadata (IOS + MAC_OS) together; all are checked editable first. Pass dry_run:true to only check."
+lane :metadata_push_all do |options|
+  sync_metadata_push_all(options: options, platforms: [
+    { asc_platform: "IOS", dir_name: "metadata_config" },
+    { asc_platform: "MAC_OS", dir_name: "metadata_config_macos" }
+  ])
 end
 
 platform :ios do
