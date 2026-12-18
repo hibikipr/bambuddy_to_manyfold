@@ -168,6 +168,9 @@ module MetadataSync
     def resolve_version_target!(changes)
       version = editable_version
       if version.nil?
+        locked = readable_only_version
+        raise NoEditableVersionError, locked_message(locked, changes) if locked
+
         raise NoEditableVersionError,
               "No editable App Store version found for app #{@app_id} — start a new version " \
               "in App Store Connect before syncing #{changes.keys.join(', ')}."
@@ -181,7 +184,22 @@ module MetadataSync
       [version, loc]
     end
 
+    # Raises NoEditableVersionError unless every group of changes can be written. Call it before any PATCH,
+    # and in dry runs too, so a dry run never shows a diff the real push would refuse.
+    def check_pushable!(app_info_changes, version_info_changes)
+      app_info_localization(require_editable: true) unless app_info_changes.empty?
+      resolve_version_target!(version_info_changes) unless version_info_changes.empty?
+    end
+
     private
+
+    # Apple locks whatsNew, description and keywords once a version is waiting for review.
+    def locked_message(version, changes)
+      attrs = version["attributes"]
+      "No editable App Store version: #{"#{@platform} " if @platform}#{attrs['versionString']} is #{attrs['appStoreState']}, " \
+        "which Apple locks, so #{changes.keys.join(', ')} can't be pushed. Push before submitting, or remove " \
+        "the version from review in App Store Connect, push, then resubmit."
+    end
 
     def camelize_keys(hash)
       hash.each_with_object({}) { |(k, v), out| out[CAMEL_CASE_OVERRIDES.fetch(k, k)] = v }
@@ -207,14 +225,14 @@ module MetadataSync
       infos = @transport.get("/v1/apps/#{@app_id}/appInfos")["data"]
       raise "App #{@app_id} has no appInfos" if infos.empty?
 
-      primary = infos.find { |i| i.dig("attributes", "appStoreState") != LIVE_VERSION_STATE }
+      primary = infos.find { |i| EDITABLE_VERSION_STATES.include?(i.dig("attributes", "appStoreState")) }
       if primary.nil?
         if require_editable
           raise NoEditableVersionError,
-                "No editable App Info found for app #{@app_id} — every appInfo is #{LIVE_VERSION_STATE}. " \
+                "No editable App Info found for app #{@app_id} — every appInfo is non-editable. " \
                 "Start a new App Store version in App Store Connect before syncing name/subtitle."
         end
-        primary = infos.first
+        primary = infos.find { |i| i.dig("attributes", "appStoreState") != LIVE_VERSION_STATE } || infos.first
       end
 
       locs = @transport.get("/v1/appInfos/#{primary['id']}/appInfoLocalizations?filter[locale]=#{@locale}")["data"]
